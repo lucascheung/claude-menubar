@@ -2,9 +2,7 @@
 
 A tiny macOS menu bar widget that shows your Claude Code plan usage — the same percentage Anthropic shows in the Claude desktop app, refreshed every 30 seconds.
 
-```
-C 19%
-```
+![claude-menubar in the macOS menu bar](screenshot.png)
 
 Click for a dropdown with the 5-hour session %, 7-day total, Opus / Sonnet breakdown, and reset countdowns.
 
