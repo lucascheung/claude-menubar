@@ -30,7 +30,11 @@ USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 KEYCHAIN_SERVICE = "Claude Code-credentials"
 USER_AGENT = "claude-cli/2.1.138 (external, cli)"
 REFRESH_BUFFER_MS = 5 * 60 * 1000  # refresh if expiring within 5 min
-BACKUP_DIR = pathlib.Path.home() / ".config" / "claude-menubar" / "backups"
+CACHE_DIR = pathlib.Path.home() / ".config" / "claude-menubar"
+CACHE_FILE = CACHE_DIR / "usage-cache.json"
+BACKUP_DIR = CACHE_DIR / "backups"
+CACHE_FRESH_SEC = 30        # serve cache without re-fetching if newer than this
+CACHE_STALE_SEC = 30 * 60   # show cache (with stale indicator) up to this age on errors
 
 
 def emit(title, lines):
@@ -151,7 +155,24 @@ def reset_in(iso):
         return ""
 
 
-def render(usage, sub_type, tier):
+def cache_read():
+    try:
+        return json.loads(CACHE_FILE.read_text())
+    except Exception:
+        return None
+
+
+def cache_write(usage, sub_type, tier):
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    CACHE_FILE.write_text(json.dumps({
+        "ts": int(time.time()),
+        "usage": usage,
+        "subscriptionType": sub_type,
+        "rateLimitTier": tier,
+    }))
+
+
+def render(usage, sub_type, tier, stale_seconds=None, error_note=None):
     fh = (usage.get("five_hour") or {})
     sd = (usage.get("seven_day") or {})
     op = (usage.get("seven_day_opus") or {})
@@ -167,11 +188,18 @@ def render(usage, sub_type, tier):
 
     plan = " / ".join(p for p in (sub_type, tier) if p) or "Claude"
 
+    title = f"C {fh_pct}%" + (" *" if stale_seconds is not None else "")
     lines = [
         f"Plan: {plan} | color={color} size=12",
-        "---",
-        f"5-hour session: {fh_pct}% | color={color} size=13",
     ]
+    if stale_seconds is not None:
+        mins = stale_seconds // 60
+        age = f"{mins}m ago" if mins > 0 else f"{stale_seconds}s ago"
+        lines.append(f"⚠ Showing cached data ({age}) | color=goldenrod size=11")
+        if error_note:
+            lines.append(f"  {error_note} | color=goldenrod size=11")
+    lines.append("---")
+    lines.append(f"5-hour session: {fh_pct}% | color={color} size=13")
     if fh.get("resets_at"):
         lines.append(f"Resets in {reset_in(fh['resets_at'])}")
     lines.append("---")
@@ -182,7 +210,7 @@ def render(usage, sub_type, tier):
         lines.append(f"  • Sonnet: {int(round(so.get('utilization', 0)))}%")
     if sd.get("resets_at"):
         lines.append(f"Resets in {reset_in(sd['resets_at'])}")
-    emit(f"C {fh_pct}%", lines)
+    emit(title, lines)
 
 
 def fetch_usage(token):
@@ -190,6 +218,18 @@ def fetch_usage(token):
         "Authorization": f"Bearer {token}",
         "anthropic-beta": "oauth-2025-04-20",
     })
+
+
+def serve_cache_or_error(error_note, fallback_title="C !", fallback_msg=""):
+    """If we have a recent-ish cache, show it with a stale indicator. Else error."""
+    cache = cache_read()
+    if cache and cache.get("usage"):
+        age = int(time.time()) - int(cache.get("ts", 0))
+        if age < CACHE_STALE_SEC:
+            render(cache["usage"], cache.get("subscriptionType", ""),
+                   cache.get("rateLimitTier", ""),
+                   stale_seconds=age, error_note=error_note)
+    emit_error(fallback_title, fallback_msg or error_note)
 
 
 def main():
@@ -213,9 +253,23 @@ def main():
         emit_error("C ?", "No accessToken — sign in to Claude Code",
                    "Sign in: claude | shell=claude terminal=true")
 
+    # Cache hit: serve recent data without hitting the API at all
+    cache = cache_read()
+    now = int(time.time())
+    if cache and (now - int(cache.get("ts", 0))) < CACHE_FRESH_SEC and cache.get("usage"):
+        render(cache["usage"], cache.get("subscriptionType", ""), cache.get("rateLimitTier", ""))
+
+    # Honor any active backoff (e.g. after a previous 429) — serve cache, skip API
+    if cache and int(cache.get("backoff_until", 0)) > now and cache.get("usage"):
+        age = now - int(cache.get("ts", 0))
+        if age < CACHE_STALE_SEC:
+            render(cache["usage"], cache.get("subscriptionType", ""),
+                   cache.get("rateLimitTier", ""),
+                   stale_seconds=age, error_note="Backing off after rate limit")
+
     # Pre-emptive refresh
     exp = oauth.get("expiresAt") or 0
-    now_ms = int(time.time() * 1000)
+    now_ms = now * 1000
     if exp and (exp - now_ms) < REFRESH_BUFFER_MS:
         ok, _ = refresh_access_token(account, creds)
         if ok:
@@ -226,17 +280,32 @@ def main():
     # Reactive refresh on 401
     if code == 401:
         ok, msg = refresh_access_token(account, creds)
-        if not ok:
-            emit_error("C !", f"Token refresh failed ({msg})",
-                       "Sign in again: claude | shell=claude terminal=true")
-        oauth = creds["claudeAiOauth"]
-        code, body = fetch_usage(oauth["accessToken"])
+        if ok:
+            oauth = creds["claudeAiOauth"]
+            code, body = fetch_usage(oauth["accessToken"])
+        else:
+            serve_cache_or_error(f"Token refresh failed ({msg})",
+                                 fallback_msg="Sign in again: claude")
 
+    # Rate limited: set backoff and fall back to cache
+    if code == 429:
+        # Persist a 2-minute backoff so we stop hammering the API
+        if cache is None:
+            cache = {}
+        cache["backoff_until"] = now + 120
+        try:
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            CACHE_FILE.write_text(json.dumps(cache))
+        except Exception:
+            pass
+        serve_cache_or_error("Rate limited (HTTP 429) — backing off 2 min")
     if code != 200 or not body:
-        emit_error("C !", f"Usage API HTTP {code}",
-                   "Open Claude Code: claude | shell=claude terminal=true")
+        serve_cache_or_error(f"API HTTP {code}")
 
-    render(body, oauth.get("subscriptionType", ""), oauth.get("rateLimitTier", ""))
+    sub_type = oauth.get("subscriptionType", "")
+    tier = oauth.get("rateLimitTier", "")
+    cache_write(body, sub_type, tier)
+    render(body, sub_type, tier)
 
 
 if __name__ == "__main__":
