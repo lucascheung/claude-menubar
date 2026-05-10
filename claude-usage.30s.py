@@ -4,7 +4,7 @@
 # <xbar.author>claude-menubar contributors</xbar.author>
 # <xbar.author.github>claude-menubar</xbar.author.github>
 # <xbar.desc>Shows your Claude Code 5h and 7d plan usage % in the menu bar.</xbar.desc>
-# <xbar.image>https://raw.githubusercontent.com/REPLACE_ME/claude-menubar/main/screenshot.png</xbar.image>
+# <xbar.image>https://raw.githubusercontent.com/lucascheung/claude-menubar/main/screenshot.png</xbar.image>
 # <swiftbar.hideAbout>true</swiftbar.hideAbout>
 # <swiftbar.hideRunInTerminal>true</swiftbar.hideRunInTerminal>
 """

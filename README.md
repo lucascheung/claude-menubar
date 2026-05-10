@@ -13,7 +13,7 @@ Click for a dropdown with the 5-hour session %, 7-day total, Opus / Sonnet break
 Requires [Homebrew](https://brew.sh) and [Claude Code](https://claude.com/claude-code) (signed in).
 
 ```bash
-git clone https://github.com/REPLACE_ME/claude-menubar.git
+git clone https://github.com/lucascheung/claude-menubar.git
 cd claude-menubar
 ./install.sh
 ```
